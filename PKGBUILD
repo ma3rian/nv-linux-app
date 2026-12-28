@@ -1,5 +1,5 @@
 pkgname=nvidia-linux-app
-pkgver=1.0.0
+pkgver=1.1.0
 pkgrel=1
 pkgdesc="NVIDIA App & Control Panel GUI for Linux (Telemetry, 3D Driver Profiles, Power Tuning)"
 arch=("any")

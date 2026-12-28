@@ -37,6 +37,7 @@ class NvidiaLinuxApp:
         self.detect_limits()
         self.show_page("Graphics")
         threading.Thread(target=self.poll_telemetry, daemon=True).start()
+        threading.Thread(target=self.watch_game_processes, daemon=True).start()
 
     def setup_styles(self):
         style = ttk.Style()
@@ -120,19 +121,28 @@ class NvidiaLinuxApp:
         hero.pack(fill="x", pady=(0, 16))
         self.gpu_name_lbl = tk.Label(hero, text="Detecting NVIDIA GPU...", bg=BG_CARD, fg=NV_GREEN, font=("Inter", 14, "bold"))
         self.gpu_name_lbl.pack(anchor="w", pady=(6, 4))
-        self.driver_info_lbl = ttk.Label(hero, text="Querying nvidia-smi...", style="Muted.TLabel")
+        self.driver_info_lbl = tk.Label(hero, text="Querying nvidia-smi...", bg=BG_CARD, fg=TEXT_MUTED, font=("Inter", 9))
         self.driver_info_lbl.pack(anchor="w")
 
-        quick = tk.Frame(p, bg=BG_DARK)
+        quick = tk.Frame(p, bg=BG_DARK, height=175)
         quick.pack(fill="x")
-        for title, desc, target in [
+        quick.pack_propagate(False)
+
+        cards = [
             ("Per-Game 3D Profiles", "22 NVIDIA Control Panel settings for Global & custom games", "Graphics"),
-            ("Performance Tuning", "Adjust Power Limit (W) and Core/Memory Clock Offsets", "Performance"),
+            ("Performance Tuning", "Adjust Power Limit (W), Clock Offsets, and Fan Control", "Performance"),
             ("System Telemetry", "Live Temperature, Clocks, Power Draw, and VRAM", "System")
-        ]:
-            c = self.make_card(quick, title, desc)
-            c.pack(side="left", fill="both", expand=True, padx=6)
-            ttk.Button(c, text="Open", style="NV.TButton", command=lambda t=target: self.show_page(t)).pack(anchor="w", pady=(10, 0))
+        ]
+        positions = [(0.0, 0.32), (0.34, 0.32), (0.68, 0.32)]
+        for idx, ((title, desc, target), (rx, rw)) in enumerate(zip(cards, positions)):
+            c = tk.Frame(quick, bg=BG_CARD, highlightbackground=BORDER, highlightthickness=1, padx=16, pady=14)
+            c.place(relx=rx, rely=0.0, relwidth=rw, relheight=1.0)
+            tl = tk.Label(c, text=title, bg=BG_CARD, fg=TEXT_MAIN, font=("Inter", 11, "bold"), anchor="w", justify="left")
+            tl.pack(anchor="w", fill="x")
+            sub = tk.Label(c, text=desc, bg=BG_CARD, fg=TEXT_MUTED, font=("Inter", 9), anchor="w", justify="left", wraplength=180)
+            sub.pack(anchor="w", fill="x", pady=(6, 12))
+            ttk.Button(c, text="Open", style="NV.TButton", command=lambda t=target: self.show_page(t)).pack(side="bottom", anchor="w")
+            c.bind("<Configure>", lambda e, t_lbl=tl, s_lbl=sub: (t_lbl.configure(wraplength=max(80, e.width - 36)), s_lbl.configure(wraplength=max(80, e.width - 36))))
 
     def build_system_page(self):
         p = self.pages["System"]
@@ -167,15 +177,29 @@ class NvidiaLinuxApp:
         top = self.make_card(p, "3D & Driver Settings (Global & Per-Game Profiles)", "Select Global Settings or create a custom profile per game")
         top.pack(fill="both", expand=True)
 
+        # Profile Selector Bar
         prof_bar = tk.Frame(top, bg=BG_CARD, pady=6)
         prof_bar.pack(fill="x")
         tk.Label(prof_bar, text="Active Profile:", bg=BG_CARD, fg=TEXT_MAIN, font=("Inter", 10, "bold")).pack(side="left", padx=(0, 8))
         self.profile_var = tk.StringVar(value="Global")
-        self.profile_cb = ttk.Combobox(prof_bar, textvariable=self.profile_var, values=["Global"], state="readonly", width=26)
+        self.profile_cb = ttk.Combobox(prof_bar, textvariable=self.profile_var, values=["Global"], state="readonly", width=22)
         self.profile_cb.pack(side="left", padx=(0, 8))
         self.profile_cb.bind("<<ComboboxSelected>>", lambda e: self.load_selected_profile())
         ttk.Button(prof_bar, text="+ Add Game Profile", style="NV.TButton", command=self.add_game_profile).pack(side="left", padx=(0, 6))
-        ttk.Button(prof_bar, text="Delete Profile", style="Secondary.TButton", command=self.delete_game_profile).pack(side="left")
+        ttk.Button(prof_bar, text="Delete", style="Secondary.TButton", command=self.delete_game_profile).pack(side="left", padx=(0, 12))
+
+        self.auto_detect_var = tk.BooleanVar(value=True)
+        tk.Checkbutton(prof_bar, text="Auto-Switch on Game Launch", variable=self.auto_detect_var, bg=BG_CARD, fg=NV_GREEN, selectcolor=BG_INPUT, activebackground=BG_CARD, font=("Inter", 9, "bold"), cursor="hand2").pack(side="right")
+
+        # Executable / Process Match Row
+        exe_bar = tk.Frame(top, bg=BG_CARD, pady=4)
+        exe_bar.pack(fill="x")
+        tk.Label(exe_bar, text="Process / Exe Match:", bg=BG_CARD, fg=TEXT_MUTED, font=("Inter", 9, "bold")).pack(side="left", padx=(0, 8))
+        self.exe_var = tk.StringVar(value="* (All Applications)")
+        self.exe_entry = ttk.Entry(exe_bar, textvariable=self.exe_var, width=34)
+        self.exe_entry.pack(side="left", padx=(0, 8))
+        self.auto_status_lbl = tk.Label(exe_bar, text="Watcher: Monitoring active processes...", bg=BG_CARD, fg=NV_GREEN, font=("Inter", 9))
+        self.auto_status_lbl.pack(side="right")
 
         hdr = tk.Frame(top, bg=BG_INPUT, padx=12, pady=8)
         hdr.pack(fill="x", pady=(6, 0))
@@ -306,6 +330,71 @@ class NvidiaLinuxApp:
         ttk.Button(card, text="Refresh Diagnostics", style="NV.TButton", command=self.refresh_diag).pack(anchor="w")
         self.refresh_diag()
 
+    def _exe_map_path(self):
+        cfg_dir = os.path.expanduser("~/.config/nvidia-linux-app")
+        os.makedirs(cfg_dir, exist_ok=True)
+        return os.path.join(cfg_dir, "exe_map.json")
+
+    def _load_exe_map(self):
+        ep = self._exe_map_path()
+        if os.path.exists(ep):
+            try:
+                return json.load(open(ep))
+            except Exception:
+                pass
+        return {}
+
+    def _sync_exe_ui(self):
+        name = self.profile_var.get()
+        if name == "Global":
+            self.exe_entry.config(state="normal")
+            self.exe_var.set("* (All Applications)")
+            self.exe_entry.config(state="disabled")
+        else:
+            self.exe_entry.config(state="normal")
+            emap = self._load_exe_map()
+            default_exe = re.sub(r"[^a-zA-Z0-9._-]+", "", name.lower())
+            self.exe_var.set(emap.get(name, default_exe))
+
+    def watch_game_processes(self):
+        active_game = None
+        while True:
+            try:
+                if self.auto_detect_var.get():
+                    emap = self._load_exe_map()
+                    matched_prof = None
+                    if emap:
+                        ps = subprocess.run(["ps", "-eo", "comm,args"], capture_output=True, text=True)
+                        proc_blob = ps.stdout.lower()
+                        for prof_name, exe_pat in emap.items():
+                            pat = exe_pat.strip().lower()
+                            if pat and pat in proc_blob:
+                                matched_prof = prof_name
+                                break
+                    if matched_prof != active_game:
+                        active_game = matched_prof
+                        target = active_game or "Global"
+                        self.root.after(0, lambda t=target: self._activate_auto_profile(t))
+            except Exception:
+                pass
+            time.sleep(2)
+
+    def _activate_auto_profile(self, prof_name):
+        import shutil
+        _, pdir = self._profiles_path()
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", prof_name.strip().lower()).strip("-") or "global"
+        src_env = os.path.join(pdir, f"{slug}.env")
+        active_env = os.path.expanduser("~/.config/nvidia-linux-app/profile.env")
+        if prof_name != "Global" and os.path.exists(src_env):
+            shutil.copyfile(src_env, active_env)
+            self.auto_status_lbl.config(text=f"Auto-Active: {prof_name}", foreground=NV_GREEN)
+            subprocess.Popen(["notify-send", "-a", "NVIDIA App", "NVIDIA Profile Activated", f"Switched to {prof_name}"])
+        else:
+            global_env = os.path.join(pdir, "global.env")
+            if os.path.exists(global_env):
+                shutil.copyfile(global_env, active_env)
+            self.auto_status_lbl.config(text="Watcher: Global Profile Active", foreground=TEXT_MUTED)
+
     def _profiles_path(self):
         cfg_dir = os.path.expanduser("~/.config/nvidia-linux-app/profiles")
         os.makedirs(cfg_dir, exist_ok=True)
@@ -330,6 +419,10 @@ class NvidiaLinuxApp:
 
     def load_selected_profile(self):
         name = self.profile_var.get()
+        if name != "Global":
+            emap = self._load_exe_map()
+            emap[name] = self.exe_var.get().strip()
+            json.dump(emap, open(self._exe_map_path(), "w"), indent=2)
         data = self._load_all_profiles()
         defaults = {f: d for f, _, d in self.gfx_specs}
         saved = data.get(name, defaults)
@@ -338,6 +431,7 @@ class NvidiaLinuxApp:
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip().lower()).strip("-") or "global"
         cmd_hint = "nvidia-run %command%" if name == "Global" else f"nvidia-run --profile {slug} %command%"
         self.gfx_status.config(text=f"Steam Launch Option: {cmd_hint}", foreground=TEXT_MUTED)
+        self._sync_exe_ui()
 
     def add_game_profile(self):
         name = simpledialog.askstring("New Game Profile", "Enter Game Name (e.g. Cyberpunk 2077, CS2):")
@@ -422,7 +516,7 @@ class NvidiaLinuxApp:
             env_lines.append(f"export __GL_SYNC_TO_VBLANK={vs_val}")
 
         slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip().lower()).strip("-") or "global"
-        target_env = os.path.expanduser("~/.config/nvidia-linux-app/profile.env") if name == "Global" else os.path.join(pdir, f"{slug}.env")
+        target_env = os.path.join(pdir, f"{slug}.env")
         with open(target_env, "w") as f:
             f.write("\n".join(env_lines) + "\n")
 
@@ -572,39 +666,29 @@ class NvidiaLinuxApp:
         threading.Thread(target=self._run_update_check, daemon=True).start()
 
     def _run_update_check(self):
-        app_ver = "v1.0.0"
-        repo_url = "https://github.com"
-        api_url = "https://github.com"
-        app_msg = f"NVIDIA App ({app_ver}): Up to date."
-        has_release = False
-        try:
-            req = urllib.request.Request(api_url, headers={"User-Agent": "nvidia-linux-app"})
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                data = json.loads(resp.read().decode())
-                tag = data.get("tag_name", "")
-                if tag and tag != app_ver:
-                    app_msg = f"New NVIDIA App release available: {tag}"
-                    has_release = True
-                else:
-                    app_msg = f"NVIDIA App ({tag or app_ver}): Latest version installed."
-        except Exception:
-            app_msg = f"NVIDIA App ({app_ver}): No published releases yet on GitHub."
+        cachy_url = "https://cachyos.org"
+        cur_drv = "Unknown"
+        q = subprocess.run(["nvidia-smi", "--query-gpu=driver_version", "--format=csv,noheader"], capture_output=True, text=True)
+        if q.returncode == 0 and q.stdout.strip():
+            cur_drv = q.stdout.strip().splitlines()[0].strip()
 
-        drv_msg = "NVIDIA Driver: Up to date."
+        drv_msg = f"Installed NVIDIA Driver: {cur_drv}\nNo pending driver updates found in CachyOS repos."
+        has_upd = False
         try:
             res = subprocess.run(["checkupdates"], capture_output=True, text=True, timeout=10)
             nv_lines = [l for l in res.stdout.splitlines() if "nvidia" in l.lower()]
             if nv_lines:
-                drv_msg = "Driver updates available:\n" + "\n".join(nv_lines)
+                has_upd = True
+                drv_msg = f"Installed Driver: {cur_drv}\n\nUpdates available in CachyOS:\n" + "\n".join(nv_lines)
         except Exception:
             pass
 
         def _finish():
             self.upd_btn.config(text="Check for Updates", state="normal")
-            full_msg = f"{app_msg}\n\n{drv_msg}\n\nOpen GitHub Releases page now?"
-            title = "Updates Available" if has_release else "Update Check Complete"
+            full_msg = f"{drv_msg}\n\nOpen CachyOS Official NVIDIA Packages page now?"
+            title = "CachyOS NVIDIA Update Available" if has_upd else "CachyOS NVIDIA Driver Check"
             if messagebox.askyesno(title, full_msg):
-                webbrowser.open(repo_url)
+                webbrowser.open(cachy_url)
 
         self.root.after(0, _finish)
 
