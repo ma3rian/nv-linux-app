@@ -1,13 +1,14 @@
 import os
-import time
+import re
 import json
-import webbrowser
-import urllib.request
+import time
 import threading
 import subprocess
+import webbrowser
+import urllib.request
 from collections import deque
 import tkinter as tk
-from tkinter import ttk, messagebox
+from tkinter import ttk, messagebox, simpledialog
 
 BG_DARK = "#0f1115"
 BG_SIDEBAR = "#161920"
@@ -23,9 +24,9 @@ class NvidiaLinuxApp:
     def __init__(self, root):
         self.root = root
         self.root.title("NVIDIA App — Linux Edition")
-        self.root.geometry("1080x680")
+        self.root.geometry("1100x700")
         self.root.configure(bg=BG_DARK)
-        self.root.minsize(960, 600)
+        self.root.minsize(960, 620)
 
         self.temp_history = deque([0] * 60, maxlen=60)
         self.util_history = deque([0] * 60, maxlen=60)
@@ -54,7 +55,7 @@ class NvidiaLinuxApp:
         style.configure("Horizontal.TScale", background=BG_CARD, troughcolor=BG_INPUT)
 
     def build_layout(self):
-        self.sidebar = tk.Frame(self.root, bg=BG_SIDEBAR, width=220)
+        self.sidebar = tk.Frame(self.root, bg=BG_SIDEBAR, width=225)
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
 
@@ -115,7 +116,7 @@ class NvidiaLinuxApp:
 
     def build_home_page(self):
         p = self.pages["Home"]
-        hero = self.make_card(p, "GeForce RTX Control Center (CachyOS Wayland)", "Hardware telemetry, 3D driver profiles, and power tuning.")
+        hero = self.make_card(p, "GeForce RTX Control Center (CachyOS Wayland)", "Hardware telemetry, per-game 3D driver profiles, and NVML tuning.")
         hero.pack(fill="x", pady=(0, 16))
         self.gpu_name_lbl = tk.Label(hero, text="Detecting NVIDIA GPU...", bg=BG_CARD, fg=NV_GREEN, font=("Inter", 14, "bold"))
         self.gpu_name_lbl.pack(anchor="w", pady=(6, 4))
@@ -125,8 +126,8 @@ class NvidiaLinuxApp:
         quick = tk.Frame(p, bg=BG_DARK)
         quick.pack(fill="x")
         for title, desc, target in [
-            ("3D Graphics Settings", "22 NVIDIA Control Panel settings (AF, AA, Reflex, FPS Cap, VRR)", "Graphics"),
-            ("Performance Tuning", "Adjust GPU Power Limit (W) and Persistence Mode", "Performance"),
+            ("Per-Game 3D Profiles", "22 NVIDIA Control Panel settings for Global & custom games", "Graphics"),
+            ("Performance Tuning", "Adjust Power Limit (W) and Core/Memory Clock Offsets", "Performance"),
             ("System Telemetry", "Live Temperature, Clocks, Power Draw, and VRAM", "System")
         ]:
             c = self.make_card(quick, title, desc)
@@ -163,8 +164,18 @@ class NvidiaLinuxApp:
 
     def build_graphics_page(self):
         p = self.pages["Graphics"]
-        top = self.make_card(p, "3D & Driver Settings (NVIDIA Control Panel Mode)", "Click any Setting dropdown to customize Linux OpenGL / Vulkan / DXVK driver parameters")
+        top = self.make_card(p, "3D & Driver Settings (Global & Per-Game Profiles)", "Select Global Settings or create a custom profile per game")
         top.pack(fill="both", expand=True)
+
+        prof_bar = tk.Frame(top, bg=BG_CARD, pady=6)
+        prof_bar.pack(fill="x")
+        tk.Label(prof_bar, text="Active Profile:", bg=BG_CARD, fg=TEXT_MAIN, font=("Inter", 10, "bold")).pack(side="left", padx=(0, 8))
+        self.profile_var = tk.StringVar(value="Global")
+        self.profile_cb = ttk.Combobox(prof_bar, textvariable=self.profile_var, values=["Global"], state="readonly", width=26)
+        self.profile_cb.pack(side="left", padx=(0, 8))
+        self.profile_cb.bind("<<ComboboxSelected>>", lambda e: self.load_selected_profile())
+        ttk.Button(prof_bar, text="+ Add Game Profile", style="NV.TButton", command=self.add_game_profile).pack(side="left", padx=(0, 6))
+        ttk.Button(prof_bar, text="Delete Profile", style="Secondary.TButton", command=self.delete_game_profile).pack(side="left")
 
         hdr = tk.Frame(top, bg=BG_INPUT, padx=12, pady=8)
         hdr.pack(fill="x", pady=(6, 0))
@@ -173,7 +184,7 @@ class NvidiaLinuxApp:
 
         wrap = tk.Frame(top, bg=BG_DARK)
         wrap.pack(fill="both", expand=True)
-        canvas = tk.Canvas(wrap, bg=BG_DARK, highlightthickness=0, height=340)
+        canvas = tk.Canvas(wrap, bg=BG_DARK, highlightthickness=0, height=310)
         sb = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
         inner = tk.Frame(canvas, bg=BG_DARK)
         inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
@@ -181,6 +192,7 @@ class NvidiaLinuxApp:
         canvas.configure(yscrollcommand=sb.set)
         canvas.pack(side="left", fill="both", expand=True)
         sb.pack(side="right", fill="y")
+
         def _on_wheel(e):
             if getattr(e, "num", None) == 4 or getattr(e, "delta", 0) > 0:
                 canvas.yview_scroll(-2, "units")
@@ -229,27 +241,48 @@ class NvidiaLinuxApp:
 
         bar = tk.Frame(top, bg=BG_CARD, pady=10)
         bar.pack(fill="x")
-        ttk.Button(bar, text="Apply & Save 3D Settings", style="NV.TButton", command=self.save_graphics_profile).pack(side="left", padx=(0, 8))
+        ttk.Button(bar, text="Apply & Save Profile", style="NV.TButton", command=self.save_graphics_profile).pack(side="left", padx=(0, 8))
         ttk.Button(bar, text="Restore Defaults", style="Secondary.TButton", command=self.restore_gfx_defaults).pack(side="left")
-        self.gfx_status = ttk.Label(bar, text="Profile: ~/.config/nvidia-linux-app/profile.env", style="Muted.TLabel")
+        self.gfx_status = ttk.Label(bar, text="Steam: nvidia-run %command%", style="Muted.TLabel")
         self.gfx_status.pack(side="right")
+        self.refresh_profile_list()
 
     def build_performance_page(self):
         p = self.pages["Performance"]
         card = self.make_card(p, "GPU Power Limit & Persistence Control", "Uses PolicyKit (pkexec) authentication to apply hardware limits via nvidia-smi")
         card.pack(fill="x", pady=(0, 14))
-        self.pl_val_lbl = tk.Label(card, text="Target Power Limit: 250 W", bg=BG_CARD, fg=NV_GREEN, font=("Inter", 12, "bold"))
-        self.pl_val_lbl.pack(anchor="w", pady=(8, 4))
+        self.pl_val_lbl = tk.Label(card, text="Target Power Limit: 250 W", bg=BG_CARD, fg=NV_GREEN, font=("Inter", 11, "bold"))
+        self.pl_val_lbl.pack(anchor="w", pady=(6, 4))
         self.pl_slider = ttk.Scale(card, from_=100, to=450, orient="horizontal", command=self.on_slider_move)
         self.pl_slider.set(250)
-        self.pl_slider.pack(fill="x", pady=(0, 12))
+        self.pl_slider.pack(fill="x", pady=(0, 10))
         btn_row = tk.Frame(card, bg=BG_CARD)
         btn_row.pack(anchor="w")
         ttk.Button(btn_row, text="Apply Power Limit", style="NV.TButton", command=self.apply_power_limit).pack(side="left", padx=(0, 8))
-        ttk.Button(btn_row, text="Reset to Default", style="Secondary.TButton", command=self.reset_power_limit).pack(side="left", padx=(0, 8))
+        ttk.Button(btn_row, text="Reset Power", style="Secondary.TButton", command=self.reset_power_limit).pack(side="left", padx=(0, 8))
         ttk.Button(btn_row, text="Enable Persistence Mode", style="Secondary.TButton", command=self.enable_persistence).pack(side="left")
-        self.perf_status = ttk.Label(card, text="Status: Ready", style="Muted.TLabel")
-        self.perf_status.pack(anchor="w", pady=(12, 0))
+
+        oc_card = self.make_card(p, "GPU Clock Offset Tuning (Wayland NVML)", "Adjust Graphics Core and Memory clock offsets (-500 to +1500 MHz)")
+        oc_card.pack(fill="x", pady=(0, 14))
+        self.core_off_lbl = tk.Label(oc_card, text="Graphics Core Clock Offset: +0 MHz", bg=BG_CARD, fg=NV_GREEN, font=("Inter", 11, "bold"))
+        self.core_off_lbl.pack(anchor="w", pady=(6, 2))
+        self.core_slider = ttk.Scale(oc_card, from_=-300, to=300, orient="horizontal", command=self.on_core_move)
+        self.core_slider.set(0)
+        self.core_slider.pack(fill="x", pady=(0, 10))
+
+        self.mem_off_lbl = tk.Label(oc_card, text="Memory Clock Offset: +0 MHz", bg=BG_CARD, fg=NV_GREEN, font=("Inter", 11, "bold"))
+        self.mem_off_lbl.pack(anchor="w", pady=(4, 2))
+        self.mem_slider = ttk.Scale(oc_card, from_=-500, to=1500, orient="horizontal", command=self.on_mem_move)
+        self.mem_slider.set(0)
+        self.mem_slider.pack(fill="x", pady=(0, 12))
+
+        oc_btns = tk.Frame(oc_card, bg=BG_CARD)
+        oc_btns.pack(anchor="w")
+        ttk.Button(oc_btns, text="Apply Clock Offsets", style="NV.TButton", command=self.apply_clock_offsets).pack(side="left", padx=(0, 8))
+        ttk.Button(oc_btns, text="Reset Clocks (0 MHz)", style="Secondary.TButton", command=self.reset_clock_offsets).pack(side="left")
+
+        self.perf_status = ttk.Label(p, text="Status: Ready", style="Muted.TLabel")
+        self.perf_status.pack(anchor="w", pady=(4, 0))
 
     def build_settings_page(self):
         p = self.pages["Settings"]
@@ -260,13 +293,83 @@ class NvidiaLinuxApp:
         ttk.Button(card, text="Refresh Diagnostics", style="NV.TButton", command=self.refresh_diag).pack(anchor="w")
         self.refresh_diag()
 
+    def _profiles_path(self):
+        cfg_dir = os.path.expanduser("~/.config/nvidia-linux-app/profiles")
+        os.makedirs(cfg_dir, exist_ok=True)
+        return os.path.join(os.path.dirname(cfg_dir), "profiles.json"), cfg_dir
+
+    def _load_all_profiles(self):
+        jpath, _ = self._profiles_path()
+        if os.path.exists(jpath):
+            try:
+                return json.load(open(jpath))
+            except Exception:
+                pass
+        return {"Global": {f: d for f, _, d in self.gfx_specs}}
+
+    def refresh_profile_list(self):
+        data = self._load_all_profiles()
+        names = ["Global"] + sorted([k for k in data.keys() if k != "Global"])
+        self.profile_cb.config(values=names)
+        if self.profile_var.get() not in names:
+            self.profile_var.set("Global")
+        self.load_selected_profile()
+
+    def load_selected_profile(self):
+        name = self.profile_var.get()
+        data = self._load_all_profiles()
+        defaults = {f: d for f, _, d in self.gfx_specs}
+        saved = data.get(name, defaults)
+        for feat, _, default in self.gfx_specs:
+            self.gfx_vars[feat].set(saved.get(feat, default))
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip().lower()).strip("-") or "global"
+        cmd_hint = "nvidia-run %command%" if name == "Global" else f"nvidia-run --profile {slug} %command%"
+        self.gfx_status.config(text=f"Steam Launch Option: {cmd_hint}", foreground=TEXT_MUTED)
+
+    def add_game_profile(self):
+        name = simpledialog.askstring("New Game Profile", "Enter Game Name (e.g. Cyberpunk 2077, CS2):")
+        if not name or not name.strip():
+            return
+        name = name.strip()
+        data = self._load_all_profiles()
+        if name not in data:
+            data[name] = {k: v.get() for k, v in self.gfx_vars.items()}
+            jpath, _ = self._profiles_path()
+            json.dump(data, open(jpath, "w"), indent=2)
+        self.profile_var.set(name)
+        self.refresh_profile_list()
+        self.save_graphics_profile()
+
+    def delete_game_profile(self):
+        name = self.profile_var.get()
+        if name == "Global":
+            messagebox.showinfo("NVIDIA App", "Global profile cannot be deleted. Use Restore Defaults instead.")
+            return
+        if messagebox.askyesno("Delete Profile", f"Delete game profile: {name}?"):
+            data = self._load_all_profiles()
+            data.pop(name, None)
+            jpath, pdir = self._profiles_path()
+            json.dump(data, open(jpath, "w"), indent=2)
+            slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.lower()).strip("-")
+            env_f = os.path.join(pdir, f"{slug}.env")
+            if os.path.exists(env_f):
+                os.remove(env_f)
+            self.profile_var.set("Global")
+            self.refresh_profile_list()
+
     def restore_gfx_defaults(self):
         for feat, opts, default in self.gfx_specs:
             self.gfx_vars[feat].set(default)
-        self.gfx_status.config(text="Restored defaults (click Apply to save)", foreground=TEXT_MUTED)
+        self.gfx_status.config(text="Restored defaults (click Apply & Save Profile)", foreground=TEXT_MUTED)
 
     def save_graphics_profile(self):
+        name = self.profile_var.get()
         g = {k: v.get() for k, v in self.gfx_vars.items()}
+        jpath, pdir = self._profiles_path()
+        data = self._load_all_profiles()
+        data[name] = g
+        json.dump(data, open(jpath, "w"), indent=2)
+
         af_map = {"Application-controlled": None, "Off": "0", "2x": "1", "4x": "2", "8x": "3", "16x": "4"}
         aa_map = {"Application-controlled": None, "2x MSAA": "1", "4x MSAA": "5", "8x MSAA": "7"}
         fps_val = g["Max Frame Rate"].split()[0] if g["Max Frame Rate"] != "Off" else "0"
@@ -282,7 +385,7 @@ class NvidiaLinuxApp:
         prime = 1 if g["OpenGL rendering GPU"] == "NVIDIA GeForce GPU" else 0
         cuda_dev = "0" if g["CUDA - GPUs"] == "GPU 0 Only" else "0,1,2,3"
         env_lines = [
-            "# Generated by NVIDIA App — Linux Edition",
+            f"# Profile: {name}",
             f"export __GL_GSYNC_ALLOWED={gsync}",
             f"export __GL_VRR_ALLOWED={gsync}",
             f"export __GL_SHADER_DISK_CACHE={sc_en}",
@@ -305,18 +408,29 @@ class NvidiaLinuxApp:
         if vs_val is not None:
             env_lines.append(f"export __GL_SYNC_TO_VBLANK={vs_val}")
 
-        cfg_dir = os.path.expanduser("~/.config/nvidia-linux-app")
-        os.makedirs(cfg_dir, exist_ok=True)
-        with open(os.path.join(cfg_dir, "profile.env"), "w") as f:
+        slug = re.sub(r"[^a-zA-Z0-9_-]+", "-", name.strip().lower()).strip("-") or "global"
+        target_env = os.path.expanduser("~/.config/nvidia-linux-app/profile.env") if name == "Global" else os.path.join(pdir, f"{slug}.env")
+        with open(target_env, "w") as f:
             f.write("\n".join(env_lines) + "\n")
 
         bin_dir = os.path.expanduser("~/.local/bin")
         os.makedirs(bin_dir, exist_ok=True)
         run_path = os.path.join(bin_dir, "nvidia-run")
+        script_lines = [
+            "#!/usr/bin/env bash",
+            "PROF=~/.config/nvidia-linux-app/profile.env",
+            "if [[ \"$1\" == \"--profile\" && -n \"$2\" ]]; then",
+            "  PROF=~/.config/nvidia-linux-app/profiles/$2.env",
+            "  shift 2",
+            "fi",
+            "[[ -f \"$PROF\" ]] && source \"$PROF\"",
+            "exec \"$@\""
+        ]
         with open(run_path, "w") as f:
-            f.write("#!/usr/bin/env bash\nsource ~/.config/nvidia-linux-app/profile.env\nexec \"$@\"\n")
+            f.write("\n".join(script_lines) + "\n")
         os.chmod(run_path, 0o755)
-        self.gfx_status.config(text="Saved! Use: nvidia-run <game> (or Steam: nvidia-run %command%)", foreground=NV_GREEN)
+        hint = "nvidia-run %command%" if name == "Global" else f"nvidia-run --profile {slug} %command%"
+        self.gfx_status.config(text=f"Saved [{name}]! Steam: {hint}", foreground=NV_GREEN)
 
     def detect_limits(self):
         res = subprocess.run(["nvidia-smi", "--query-gpu=name,driver_version,power.min_limit,power.max_limit,power.default_limit", "--format=csv,noheader,nounits"], capture_output=True, text=True)
@@ -338,6 +452,16 @@ class NvidiaLinuxApp:
         w = int(float(val))
         self.pl_val_lbl.config(text=f"Target Power Limit: {w} W (Range: {self.min_pl}W - {self.max_pl}W)")
 
+    def on_core_move(self, val):
+        mhz = int(round(float(val) / 5.0) * 5)
+        sign = "+" if mhz >= 0 else ""
+        self.core_off_lbl.config(text=f"Graphics Core Clock Offset: {sign}{mhz} MHz")
+
+    def on_mem_move(self, val):
+        mhz = int(round(float(val) / 10.0) * 10)
+        sign = "+" if mhz >= 0 else ""
+        self.mem_off_lbl.config(text=f"Memory Clock Offset: {sign}{mhz} MHz")
+
     def apply_power_limit(self):
         w = str(int(float(self.pl_slider.get())))
         res = subprocess.run(["pkexec", "nvidia-smi", "-pl", w], capture_output=True, text=True)
@@ -356,6 +480,33 @@ class NvidiaLinuxApp:
             self.perf_status.config(text="Persistence mode enabled (-pm 1).", foreground=NV_GREEN)
         else:
             self.perf_status.config(text=res.stderr.strip() or "Failed to enable persistence mode.", foreground="#ff5c5c")
+
+    def apply_clock_offsets(self):
+        core_mhz = int(round(float(self.core_slider.get()) / 5.0) * 5)
+        mem_mhz = int(round(float(self.mem_slider.get()) / 10.0) * 10)
+        py_cmd = (
+            "import ctypes; "
+            "nv = ctypes.CDLL(\"libnvidia-ml.so.1\"); "
+            "nv.nvmlInit_v2(); "
+            "h = ctypes.c_void_p(); "
+            "nv.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)); "
+            f"r1 = nv.nvmlDeviceSetGpcClkVfOffset(h, {core_mhz}); "
+            f"r2 = nv.nvmlDeviceSetMemClkVfOffset(h, {mem_mhz}); "
+            "nv.nvmlShutdown(); "
+            "exit(0 if (r1 == 0 and r2 == 0) else 1)"
+        )
+        res = subprocess.run(["pkexec", "python3", "-c", py_cmd], capture_output=True, text=True)
+        if res.returncode == 0:
+            self.perf_status.config(text=f"Applied Core {core_mhz:+} MHz & Memory {mem_mhz:+} MHz via NVML.", foreground=NV_GREEN)
+        else:
+            self.perf_status.config(text=res.stderr.strip() or "Failed to apply NVML clock offset.", foreground="#ff5c5c")
+
+    def reset_clock_offsets(self):
+        self.core_slider.set(0)
+        self.mem_slider.set(0)
+        self.on_core_move(0)
+        self.on_mem_move(0)
+        self.apply_clock_offsets()
 
     def check_for_updates(self):
         self.upd_btn.config(text="Checking...", state="disabled")
