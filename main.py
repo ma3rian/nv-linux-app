@@ -1,5 +1,8 @@
 import os
 import time
+import json
+import webbrowser
+import urllib.request
 import threading
 import subprocess
 from collections import deque
@@ -55,10 +58,15 @@ class NvidiaLinuxApp:
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
 
-        brand = tk.Frame(self.sidebar, bg=BG_SIDEBAR, pady=22, padx=20)
+        brand = tk.Frame(self.sidebar, bg=BG_SIDEBAR, pady=20, padx=18)
         brand.pack(fill="x")
-        tk.Label(brand, text="NVIDIA", bg=BG_SIDEBAR, fg=NV_GREEN, font=("Inter", 16, "bold")).pack(side="left")
-        tk.Label(brand, text=" APP", bg=BG_SIDEBAR, fg=TEXT_MAIN, font=("Inter", 16, "bold")).pack(side="left")
+        logo = tk.Canvas(brand, width=42, height=30, bg=NV_GREEN, highlightthickness=0)
+        logo.pack(side="left", padx=(0, 10))
+        logo.create_arc(4, 3, 38, 27, start=0, extent=180, style="arc", outline="#0f1115", width=2.5)
+        logo.create_arc(7, 7, 35, 23, start=180, extent=180, style="arc", outline="#0f1115", width=2.5)
+        logo.create_arc(11, 10, 31, 20, start=0, extent=180, style="arc", outline="#0f1115", width=2.2)
+        logo.create_oval(18, 12, 24, 18, fill="#0f1115", outline="")
+        tk.Label(brand, text="NVIDIA APP", bg=BG_SIDEBAR, fg=TEXT_MAIN, font=("Inter", 13, "bold")).pack(side="left")
 
         self.nav_buttons = {}
         for item in ["Home", "System", "Graphics", "Performance", "Settings"]:
@@ -71,8 +79,12 @@ class NvidiaLinuxApp:
             btn.pack(fill="x", pady=2)
             self.nav_buttons[item] = btn
 
-        self.status_bar = tk.Label(self.sidebar, text="Driver: Detecting...", bg=BG_SIDEBAR, fg=TEXT_MUTED, font=("Inter", 8), wraplength=190, justify="left")
-        self.status_bar.pack(side="bottom", anchor="w", padx=18, pady=16)
+        bottom_box = tk.Frame(self.sidebar, bg=BG_SIDEBAR)
+        bottom_box.pack(side="bottom", fill="x", padx=16, pady=16)
+        self.status_bar = tk.Label(bottom_box, text="Driver: Detecting...", bg=BG_SIDEBAR, fg=TEXT_MUTED, font=("Inter", 8), wraplength=185, justify="left")
+        self.status_bar.pack(anchor="w", pady=(0, 8))
+        self.upd_btn = ttk.Button(bottom_box, text="Check for Updates", style="Secondary.TButton", command=self.check_for_updates)
+        self.upd_btn.pack(fill="x")
 
         self.main = tk.Frame(self.root, bg=BG_DARK, padx=28, pady=22)
         self.main.pack(side="right", fill="both", expand=True)
@@ -344,6 +356,47 @@ class NvidiaLinuxApp:
             self.perf_status.config(text="Persistence mode enabled (-pm 1).", foreground=NV_GREEN)
         else:
             self.perf_status.config(text=res.stderr.strip() or "Failed to enable persistence mode.", foreground="#ff5c5c")
+
+    def check_for_updates(self):
+        self.upd_btn.config(text="Checking...", state="disabled")
+        threading.Thread(target=self._run_update_check, daemon=True).start()
+
+    def _run_update_check(self):
+        app_ver = "v1.0.0"
+        repo_url = "https://github.com"
+        api_url = "https://github.com"
+        app_msg = f"NVIDIA App ({app_ver}): Up to date."
+        has_release = False
+        try:
+            req = urllib.request.Request(api_url, headers={"User-Agent": "nvidia-linux-app"})
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                data = json.loads(resp.read().decode())
+                tag = data.get("tag_name", "")
+                if tag and tag != app_ver:
+                    app_msg = f"New NVIDIA App release available: {tag}"
+                    has_release = True
+                else:
+                    app_msg = f"NVIDIA App ({tag or app_ver}): Latest version installed."
+        except Exception:
+            app_msg = f"NVIDIA App ({app_ver}): No published releases yet on GitHub."
+
+        drv_msg = "NVIDIA Driver: Up to date."
+        try:
+            res = subprocess.run(["checkupdates"], capture_output=True, text=True, timeout=10)
+            nv_lines = [l for l in res.stdout.splitlines() if "nvidia" in l.lower()]
+            if nv_lines:
+                drv_msg = "Driver updates available:\n" + "\n".join(nv_lines)
+        except Exception:
+            pass
+
+        def _finish():
+            self.upd_btn.config(text="Check for Updates", state="normal")
+            full_msg = f"{app_msg}\n\n{drv_msg}\n\nOpen GitHub Releases page now?"
+            title = "Updates Available" if has_release else "Update Check Complete"
+            if messagebox.askyesno(title, full_msg):
+                webbrowser.open(repo_url)
+
+        self.root.after(0, _finish)
 
     def refresh_diag(self):
         res = subprocess.run(["nvidia-smi"], capture_output=True, text=True)
