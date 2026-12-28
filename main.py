@@ -281,6 +281,19 @@ class NvidiaLinuxApp:
         ttk.Button(oc_btns, text="Apply Clock Offsets", style="NV.TButton", command=self.apply_clock_offsets).pack(side="left", padx=(0, 8))
         ttk.Button(oc_btns, text="Reset Clocks (0 MHz)", style="Secondary.TButton", command=self.reset_clock_offsets).pack(side="left")
 
+        # Card 3: GPU Fan Speed Control (Wayland NVML)
+        fan_card = self.make_card(p, "GPU Fan Control (Wayland NVML)", "Set manual fan speed (30%–100%) or restore automatic VBIOS fan curve")
+        fan_card.pack(fill="x", pady=(0, 14))
+        self.fan_val_lbl = tk.Label(fan_card, text="Manual Fan Speed: 50 % (Auto Mode)", bg=BG_CARD, fg=NV_GREEN, font=("Inter", 11, "bold"))
+        self.fan_val_lbl.pack(anchor="w", pady=(6, 2))
+        self.fan_slider = ttk.Scale(fan_card, from_=30, to=100, orient="horizontal", command=self.on_fan_move)
+        self.fan_slider.set(50)
+        self.fan_slider.pack(fill="x", pady=(0, 10))
+        fan_btns = tk.Frame(fan_card, bg=BG_CARD)
+        fan_btns.pack(anchor="w")
+        ttk.Button(fan_btns, text="Apply Manual Fan", style="NV.TButton", command=self.apply_fan_speed).pack(side="left", padx=(0, 8))
+        ttk.Button(fan_btns, text="Auto Fan Curve (VBIOS)", style="Secondary.TButton", command=self.reset_fan_auto).pack(side="left")
+
         self.perf_status = ttk.Label(p, text="Status: Ready", style="Muted.TLabel")
         self.perf_status.pack(anchor="w", pady=(4, 0))
 
@@ -507,6 +520,52 @@ class NvidiaLinuxApp:
         self.on_core_move(0)
         self.on_mem_move(0)
         self.apply_clock_offsets()
+
+    def on_fan_move(self, val):
+        pct = int(round(float(val)))
+        self.fan_val_lbl.config(text=f"Manual Fan Speed: {pct} %")
+
+    def apply_fan_speed(self):
+        pct = int(round(float(self.fan_slider.get())))
+        py_cmd = (
+            "import ctypes; "
+            "nv = ctypes.CDLL(\"libnvidia-ml.so.1\"); "
+            "nv.nvmlInit_v2(); "
+            "h = ctypes.c_void_p(); "
+            "cnt = ctypes.c_uint(); "
+            "nv.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)); "
+            "nv.nvmlDeviceGetNumFans(h, ctypes.byref(cnt)); "
+            f"rcs = [nv.nvmlDeviceSetFanSpeed_v2(h, i, {pct}) for i in range(max(1, cnt.value))]; "
+            "nv.nvmlShutdown(); "
+            "exit(0 if all(r == 0 for r in rcs) else 1)"
+        )
+        res = subprocess.run(["pkexec", "python3", "-c", py_cmd], capture_output=True, text=True)
+        if res.returncode == 0:
+            self.fan_val_lbl.config(text=f"Manual Fan Speed: {pct} % (Active)")
+            self.perf_status.config(text=f"Set all GPU fans to {pct}% via NVML.", foreground=NV_GREEN)
+        else:
+            self.perf_status.config(text=res.stderr.strip() or "Failed to set manual fan speed (check GPU/driver support).", foreground="#ff5c5c")
+
+    def reset_fan_auto(self):
+        py_cmd = (
+            "import ctypes; "
+            "nv = ctypes.CDLL(\"libnvidia-ml.so.1\"); "
+            "nv.nvmlInit_v2(); "
+            "h = ctypes.c_void_p(); "
+            "cnt = ctypes.c_uint(); "
+            "nv.nvmlDeviceGetHandleByIndex_v2(0, ctypes.byref(h)); "
+            "nv.nvmlDeviceGetNumFans(h, ctypes.byref(cnt)); "
+            "rcs = [nv.nvmlDeviceSetDefaultFanSpeed_v2(h, i) for i in range(max(1, cnt.value))]; "
+            "nv.nvmlShutdown(); "
+            "exit(0 if all(r == 0 for r in rcs) else 1)"
+        )
+        res = subprocess.run(["pkexec", "python3", "-c", py_cmd], capture_output=True, text=True)
+        if res.returncode == 0:
+            pct = int(round(float(self.fan_slider.get())))
+            self.fan_val_lbl.config(text=f"Manual Fan Speed: {pct} % (Auto VBIOS Mode)")
+            self.perf_status.config(text="Restored automatic VBIOS fan curve.", foreground=NV_GREEN)
+        else:
+            self.perf_status.config(text=res.stderr.strip() or "Failed to restore automatic fan mode.", foreground="#ff5c5c")
 
     def check_for_updates(self):
         self.upd_btn.config(text="Checking...", state="disabled")
